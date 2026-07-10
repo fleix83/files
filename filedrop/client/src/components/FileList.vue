@@ -15,7 +15,7 @@
         </label>
         <div v-if="selected.size" class="selection-actions">
           <button class="btn btn-primary btn-sm" :disabled="downloading" @click="downloadSelected">
-            {{ downloading ? 'Wird vorbereitet…' : selected.size > 1 ? `Download (${selected.size}) als ZIP` : 'Download' }}
+            {{ downloading ? `Lädt ${downloadProgress}…` : selected.size > 1 ? `Download (${selected.size})` : 'Download' }}
           </button>
           <button class="btn btn-secondary btn-sm" @click="clearSelection">Auswahl aufheben</button>
         </div>
@@ -60,11 +60,12 @@ import { useSession } from '../composables/useSession.js';
 
 const props = defineProps({ files: Array, sessionId: String });
 const emit = defineEmits(['deleted']);
-const { downloadFile, downloadZip, deleteFile } = useSession();
+const { downloadFile, deleteFile } = useSession();
 
 const selected = ref(new Set());
 const allSelected = ref(false);
 const downloading = ref(false);
+const downloadProgress = ref('');
 const error = ref('');
 let lastClickedIndex = null;
 
@@ -121,15 +122,17 @@ async function downloadSelected() {
   downloading.value = true;
   error.value = '';
   try {
-    if (names.length === 1) {
-      await downloadFile(props.sessionId, names[0]);
-    } else {
-      await downloadZip(props.sessionId, names);
+    for (let i = 0; i < names.length; i++) {
+      downloadProgress.value = `${i + 1}/${names.length}`;
+      await downloadFile(props.sessionId, names[i]);
+      // Brief pause so each download registers separately in the browser
+      if (i < names.length - 1) await new Promise((r) => setTimeout(r, 400));
     }
   } catch {
     error.value = 'Download fehlgeschlagen. Bitte erneut versuchen.';
   } finally {
     downloading.value = false;
+    downloadProgress.value = '';
   }
 }
 
