@@ -6,8 +6,8 @@
  * via .htaccess RewriteRule passing the path as $_GET['route'].
  */
 
-// ---- Error display (temporary debug) ----
-ini_set('display_errors', 1);
+// ---- Error handling: log, never display to clients ----
+ini_set('display_errors', 0);
 error_reporting(E_ALL);
 
 // ---- Configuration ----
@@ -73,6 +73,10 @@ elseif ($method === 'GET' && $segCount === 4 && $segments[0] === 'sessions' && $
 // Route: DELETE /api/sessions/:id/files/:filename
 elseif ($method === 'DELETE' && $segCount === 4 && $segments[0] === 'sessions' && $segments[2] === 'files') {
     handleDeleteFile($segments[1], $segments[3]);
+}
+// Route: GET /api/sessions/:id/zip (all files, or ?files[]=a&files[]=b for a selection)
+elseif ($method === 'GET' && $segCount === 3 && $segments[0] === 'sessions' && $segments[2] === 'zip') {
+    handleDownloadZip($segments[1]);
 }
 // Route: GET /api/sessions/:id/qr
 elseif ($method === 'GET' && $segCount === 3 && $segments[0] === 'sessions' && $segments[2] === 'qr') {
@@ -160,6 +164,11 @@ function handleUploadFiles($id) {
         // Normalize $_FILES['files'] to always be an array of files
         $uploadedFiles = normalizeFilesArray($_FILES['files']);
 
+        if (count($existingFiles) + count($uploadedFiles) > MAX_FILES_PER_SESSION) {
+            jsonResponse(400, ['error' => 'Maximal ' . MAX_FILES_PER_SESSION . ' Dateien pro Session']);
+            return;
+        }
+
         foreach ($uploadedFiles as $file) {
             if ($file['error'] !== UPLOAD_ERR_OK) {
                 $errMsg = uploadErrorMessage($file['error']);
@@ -209,10 +218,75 @@ function handleDownloadFile($id, $filename) {
     $size = filesize($filePath);
 
     header('Content-Type: ' . $mime);
-    header('Content-Disposition: attachment; filename="' . rawurlencode($safeName) . '"');
+    header('Content-Disposition: ' . contentDispositionAttachment($safeName));
     header('Content-Length: ' . $size);
     header('Cache-Control: no-cache');
     readfile($filePath);
+    exit;
+}
+
+function handleDownloadZip($id) {
+    if (!validateAndFindSession($id, $sessionDir)) return;
+
+    try {
+        $meta = readSessionMeta($id);
+        if (isExpired($meta)) {
+            jsonResponse(410, ['error' => 'Session abgelaufen']);
+            return;
+        }
+    } catch (Exception $e) {
+        jsonResponse(500, ['error' => 'Session konnte nicht geladen werden']);
+        return;
+    }
+
+    $availableNames = array_column(getSessionFiles($id), 'name');
+
+    $requested = $_GET['files'] ?? null;
+    if ($requested === null) {
+        $names = $availableNames;
+    } else {
+        if (!is_array($requested)) $requested = [$requested];
+        $names = [];
+        foreach ($requested as $r) {
+            $safe = sanitizeFilename($r);
+            if (!in_array($safe, $availableNames, true)) {
+                jsonResponse(404, ['error' => 'Datei nicht gefunden: ' . $safe]);
+                return;
+            }
+            $names[] = $safe;
+        }
+        $names = array_values(array_unique($names));
+    }
+
+    if (count($names) === 0) {
+        jsonResponse(400, ['error' => 'Keine Dateien ausgewählt']);
+        return;
+    }
+
+    // sys temp dir may be blocked for Apache (open_basedir), use our own data dir
+    $tmpDir = __DIR__ . '/data/tmp';
+    if (!is_dir($tmpDir)) {
+        mkdir($tmpDir, 0755, true);
+    }
+    $tmpZip = $tmpDir . '/zip_' . bin2hex(random_bytes(8)) . '.zip';
+    $zip = new ZipArchive();
+    if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+        @unlink($tmpZip);
+        jsonResponse(500, ['error' => 'ZIP konnte nicht erstellt werden']);
+        return;
+    }
+    foreach ($names as $name) {
+        $zip->addFile($sessionDir . '/' . $name, $name);
+    }
+    $zip->close();
+
+    $zipName = 'filedrop-' . gmdate('Y-m-d') . '.zip';
+    header('Content-Type: application/zip');
+    header('Content-Disposition: ' . contentDispositionAttachment($zipName));
+    header('Content-Length: ' . filesize($tmpZip));
+    header('Cache-Control: no-cache');
+    readfile($tmpZip);
+    unlink($tmpZip);
     exit;
 }
 
@@ -369,6 +443,19 @@ function sanitizeFilename($name) {
     return $name;
 }
 
+/**
+ * RFC 6266 attachment header: plain filename for ASCII-only names,
+ * plus filename* so umlauts arrive intact on macOS and Windows browsers.
+ */
+function contentDispositionAttachment($filename) {
+    $fallback = preg_replace('/[^\x20-\x7E]/', '_', $filename);
+    $header = 'attachment; filename="' . $fallback . '"';
+    if ($fallback !== $filename) {
+        $header .= "; filename*=UTF-8''" . rawurlencode($filename);
+    }
+    return $header;
+}
+
 function validateSessionId($id) {
     return (bool) preg_match(UUID_REGEX, $id);
 }
@@ -493,6 +580,18 @@ function throttledCleanup() {
 
     // Run cleanup
     cleanExpiredSessions();
+    cleanStaleTmpZips();
+}
+
+// Remove temp ZIPs left behind by aborted downloads
+function cleanStaleTmpZips() {
+    $tmpDir = __DIR__ . '/data/tmp';
+    if (!is_dir($tmpDir)) return;
+    foreach (glob($tmpDir . '/zip_*.zip') ?: [] as $file) {
+        if (is_file($file) && (time() - filemtime($file)) > 3600) {
+            @unlink($file);
+        }
+    }
 }
 
 function cleanExpiredSessions() {

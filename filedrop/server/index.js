@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import multer from 'multer';
+import archiver from 'archiver';
 import QRCode from 'qrcode';
 import { readdir, mkdir, writeFile, readFile, unlink, stat } from 'fs/promises';
 import { existsSync } from 'fs';
@@ -146,10 +147,14 @@ app.post('/api/sessions/:id/files', sessionMiddleware, async (req, res) => {
       return res.status(400).json({ error: `Maximal ${MAX_FILES_PER_SESSION} Dateien pro Session` });
     }
 
-    upload.array('files', MAX_FILES_PER_SESSION)(req, res, async (err) => {
+    const remainingSlots = MAX_FILES_PER_SESSION - existingFiles.length;
+    upload.array('files[]', remainingSlots)(req, res, async (err) => {
       if (err) {
         if (err.code === 'LIMIT_FILE_SIZE') {
           return res.status(413).json({ error: 'Datei zu gross (max. 50 MB)' });
+        }
+        if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+          return res.status(400).json({ error: `Maximal ${MAX_FILES_PER_SESSION} Dateien pro Session` });
         }
         return res.status(400).json({ error: err.message });
       }
@@ -170,6 +175,57 @@ app.get('/api/sessions/:id/files/:filename', sessionMiddleware, (req, res) => {
     return res.status(404).json({ error: 'Datei nicht gefunden' });
   }
   res.download(filePath, filename);
+});
+
+// Download files as ZIP (all files, or ?files[]=a&files[]=b for a selection)
+app.get('/api/sessions/:id/zip', sessionMiddleware, async (req, res) => {
+  try {
+    const meta = await getSessionMeta(req.params.id);
+    if (new Date(meta.expiresAt) < new Date()) {
+      return res.status(410).json({ error: 'Session abgelaufen' });
+    }
+
+    const availableNames = (await getSessionFiles(req.params.id)).map((f) => f.name);
+
+    let requested = req.query['files[]'] ?? req.query.files;
+    let names;
+    if (requested === undefined) {
+      names = availableNames;
+    } else {
+      if (!Array.isArray(requested)) requested = [requested];
+      names = [];
+      for (const r of requested) {
+        const safe = sanitizeFilename(r);
+        if (!availableNames.includes(safe)) {
+          return res.status(404).json({ error: `Datei nicht gefunden: ${safe}` });
+        }
+        names.push(safe);
+      }
+      names = [...new Set(names)];
+    }
+
+    if (!names.length) {
+      return res.status(400).json({ error: 'Keine Dateien ausgewählt' });
+    }
+
+    const zipName = `filedrop-${new Date().toISOString().slice(0, 10)}.zip`;
+    res.attachment(zipName);
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('error', (err) => {
+      console.error('ZIP error:', err);
+      res.destroy(err);
+    });
+    archive.pipe(res);
+    for (const name of names) {
+      archive.file(path.join(req.sessionDir, name), { name });
+    }
+    await archive.finalize();
+  } catch (err) {
+    console.error('ZIP download error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'ZIP konnte nicht erstellt werden' });
+    }
+  }
 });
 
 // Delete file

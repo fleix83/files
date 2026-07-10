@@ -2,36 +2,136 @@
   <div class="file-list">
     <h3>Dateien</h3>
     <p v-if="!files.length" class="empty">Noch keine Dateien hochgeladen.</p>
-    <table v-else>
-      <thead>
-        <tr>
-          <th>Dateiname</th>
-          <th>Grösse</th>
-          <th>Hochgeladen</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="file in files" :key="file.name">
-          <td class="filename">{{ file.name }}</td>
-          <td class="size">{{ formatSize(file.size) }}</td>
-          <td class="date">{{ formatDate(file.uploadedAt) }}</td>
-          <td class="actions">
-            <button class="btn btn-secondary btn-sm" @click="download(file.name)">Download</button>
-            <button class="btn btn-danger btn-sm" @click="remove(file.name)">Löschen</button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <template v-else>
+      <div class="selection-bar" :class="{ active: selected.size }">
+        <label class="select-all">
+          <input
+            type="checkbox"
+            :checked="allSelected"
+            :indeterminate="selected.size > 0 && !allSelected"
+            @change="toggleAll"
+          />
+          {{ selected.size ? selected.size + ' ausgewählt' : 'Alle auswählen' }}
+        </label>
+        <div v-if="selected.size" class="selection-actions">
+          <button class="btn btn-primary btn-sm" :disabled="downloading" @click="downloadSelected">
+            {{ downloading ? 'Wird vorbereitet…' : selected.size > 1 ? `Download (${selected.size}) als ZIP` : 'Download' }}
+          </button>
+          <button class="btn btn-secondary btn-sm" @click="clearSelection">Auswahl aufheben</button>
+        </div>
+      </div>
+      <p v-if="error" class="selection-error">{{ error }}</p>
+      <table>
+        <thead>
+          <tr>
+            <th class="checkbox-cell"></th>
+            <th>Dateiname</th>
+            <th>Grösse</th>
+            <th>Hochgeladen</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(file, index) in files" :key="file.name" :class="{ selected: selected.has(file.name) }">
+            <td class="checkbox-cell">
+              <input
+                type="checkbox"
+                :checked="selected.has(file.name)"
+                @click="onCheckboxClick($event, index)"
+              />
+            </td>
+            <td class="filename">{{ file.name }}</td>
+            <td class="size">{{ formatSize(file.size) }}</td>
+            <td class="date">{{ formatDate(file.uploadedAt) }}</td>
+            <td class="actions">
+              <button class="btn btn-secondary btn-sm" @click="download(file.name)">Download</button>
+              <button class="btn btn-danger btn-sm" @click="remove(file.name)">Löschen</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </template>
   </div>
 </template>
 
 <script setup>
+import { ref, watch } from 'vue';
 import { useSession } from '../composables/useSession.js';
 
 const props = defineProps({ files: Array, sessionId: String });
 const emit = defineEmits(['deleted']);
-const { downloadFile, deleteFile } = useSession();
+const { downloadFile, downloadZip, deleteFile } = useSession();
+
+const selected = ref(new Set());
+const allSelected = ref(false);
+const downloading = ref(false);
+const error = ref('');
+let lastClickedIndex = null;
+
+watch(
+  () => props.files,
+  (files) => {
+    // Drop selections for files that no longer exist (deleted or refreshed list)
+    const names = new Set(files.map((f) => f.name));
+    const next = new Set([...selected.value].filter((n) => names.has(n)));
+    if (next.size !== selected.value.size) selected.value = next;
+    allSelected.value = files.length > 0 && next.size === files.length;
+    if (lastClickedIndex !== null && lastClickedIndex >= files.length) lastClickedIndex = null;
+  }
+);
+
+function setSelected(next) {
+  selected.value = next;
+  allSelected.value = props.files.length > 0 && next.size === props.files.length;
+}
+
+function onCheckboxClick(event, index) {
+  const next = new Set(selected.value);
+  const checked = event.target.checked;
+  if (event.shiftKey && lastClickedIndex !== null) {
+    const [from, to] = [Math.min(lastClickedIndex, index), Math.max(lastClickedIndex, index)];
+    for (let i = from; i <= to; i++) {
+      const name = props.files[i].name;
+      if (checked) next.add(name);
+      else next.delete(name);
+    }
+  } else {
+    const name = props.files[index].name;
+    if (checked) next.add(name);
+    else next.delete(name);
+  }
+  lastClickedIndex = index;
+  setSelected(next);
+}
+
+function toggleAll(event) {
+  setSelected(event.target.checked ? new Set(props.files.map((f) => f.name)) : new Set());
+  lastClickedIndex = null;
+}
+
+function clearSelection() {
+  setSelected(new Set());
+  lastClickedIndex = null;
+}
+
+async function downloadSelected() {
+  // Keep list order rather than click order
+  const names = props.files.map((f) => f.name).filter((n) => selected.value.has(n));
+  if (!names.length) return;
+  downloading.value = true;
+  error.value = '';
+  try {
+    if (names.length === 1) {
+      await downloadFile(props.sessionId, names[0]);
+    } else {
+      await downloadZip(props.sessionId, names);
+    }
+  } catch {
+    error.value = 'Download fehlgeschlagen. Bitte erneut versuchen.';
+  } finally {
+    downloading.value = false;
+  }
+}
 
 function download(filename) {
   downloadFile(props.sessionId, filename);
@@ -75,6 +175,42 @@ function formatDate(iso) {
   font-size: 0.875rem;
 }
 
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.375rem 0.5rem;
+  margin-bottom: 0.5rem;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  color: #374151;
+}
+
+.selection-bar.active {
+  background: #eff6ff;
+}
+
+.select-all {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.selection-actions {
+  display: flex;
+  gap: 0.375rem;
+}
+
+.selection-error {
+  color: #dc2626;
+  font-size: 0.8125rem;
+  margin-bottom: 0.5rem;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -96,6 +232,23 @@ tbody td {
   padding: 0.5rem 0.5rem;
   border-bottom: 1px solid #f3f4f6;
   vertical-align: middle;
+}
+
+tbody tr.selected {
+  background: #eff6ff;
+}
+
+.checkbox-cell {
+  width: 1.5rem;
+  padding-right: 0;
+}
+
+.checkbox-cell input,
+.select-all input {
+  accent-color: #729cd8;
+  width: 1rem;
+  height: 1rem;
+  cursor: pointer;
 }
 
 .filename {
@@ -128,6 +281,7 @@ tbody td {
     gap: 0.25rem 1rem;
     padding: 0.75rem 0;
     border-bottom: 1px solid #f3f4f6;
+    align-items: center;
   }
 
   tbody td {
@@ -136,7 +290,8 @@ tbody td {
   }
 
   .filename {
-    width: 100%;
+    flex: 1;
+    width: auto;
     font-weight: 500;
   }
 

@@ -19,7 +19,8 @@ export function useSession() {
     return new Promise((resolve, reject) => {
       const formData = new FormData();
       for (const file of files) {
-        formData.append('files', file);
+        // 'files[]' so PHP receives all files, not just the last one
+        formData.append('files[]', file);
       }
 
       const xhr = new XMLHttpRequest();
@@ -71,6 +72,21 @@ export function useSession() {
     }
   }
 
+  async function downloadZip(id, filenames) {
+    const query = filenames.map((n) => 'files[]=' + encodeURIComponent(n)).join('&');
+    const res = await fetch(`${API_BASE}/sessions/${id}/zip?${query}`);
+    if (!res.ok) throw new Error('Download fehlgeschlagen');
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = `filedrop-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(blobUrl);
+  }
+
   async function deleteFile(id, filename) {
     const res = await fetch(`${API_BASE}/sessions/${id}/files/${encodeURIComponent(filename)}`, {
       method: 'DELETE',
@@ -99,5 +115,5 @@ export function useSession() {
     return res.json();
   }
 
-  return { createSession, getSession, uploadFiles, downloadFile, deleteFile, getQrCodeUrl, getChat, sendChat };
+  return { createSession, getSession, uploadFiles, downloadFile, downloadZip, deleteFile, getQrCodeUrl, getChat, sendChat };
 }
