@@ -25,6 +25,7 @@
         <thead>
           <tr>
             <th class="checkbox-cell"></th>
+            <th class="thumb-cell"></th>
             <th>Dateiname</th>
             <th>Grösse</th>
             <th>Hochgeladen</th>
@@ -39,6 +40,17 @@
                 :checked="selected.has(file.name)"
                 @click="onCheckboxClick($event, index)"
               />
+            </td>
+            <td class="thumb-cell">
+              <img
+                v-if="isImage(file.name) && !broken.has(file.name)"
+                class="thumb"
+                :src="fileUrl(sessionId, file.name)"
+                :alt="file.name"
+                loading="lazy"
+                @error="broken.add(file.name)"
+              />
+              <span v-else class="thumb thumb-placeholder">{{ extOf(file.name) }}</span>
             </td>
             <td class="filename">{{ file.name }}</td>
             <td class="size">{{ formatSize(file.size) }}</td>
@@ -55,12 +67,17 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { ref, reactive, watch } from 'vue';
 import { useSession } from '../composables/useSession.js';
 
 const props = defineProps({ files: Array, sessionId: String });
 const emit = defineEmits(['deleted']);
-const { downloadFile, deleteFile } = useSession();
+const { downloadFile, deleteFile, fileUrl, pickSaveTarget, pickSaveFolder } = useSession();
+
+const broken = reactive(new Set());
+const IMAGE_EXT = /\.(jpe?g|png|gif|webp|bmp|svg|avif)$/i;
+const isImage = (name) => IMAGE_EXT.test(name);
+const extOf = (name) => (name.includes('.') ? name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE');
 
 const selected = ref(new Set());
 const allSelected = ref(false);
@@ -119,25 +136,33 @@ async function downloadSelected() {
   // Keep list order rather than click order
   const names = props.files.map((f) => f.name).filter((n) => selected.value.has(n));
   if (!names.length) return;
-  downloading.value = true;
   error.value = '';
   try {
+    // Must be called straight from the click so the browser allows the dialog
+    const target = names.length === 1 ? await pickSaveTarget(names[0]) : await pickSaveFolder();
+    downloading.value = true;
     for (let i = 0; i < names.length; i++) {
       downloadProgress.value = `${i + 1}/${names.length}`;
-      await downloadFile(props.sessionId, names[i]);
+      await downloadFile(props.sessionId, names[i], target);
       // Brief pause so each download registers separately in the browser
-      if (i < names.length - 1) await new Promise((r) => setTimeout(r, 400));
+      if (!target && i < names.length - 1) await new Promise((r) => setTimeout(r, 400));
     }
-  } catch {
-    error.value = 'Download fehlgeschlagen. Bitte erneut versuchen.';
+  } catch (e) {
+    if (e?.name !== 'AbortError') error.value = 'Download fehlgeschlagen. Bitte erneut versuchen.';
   } finally {
     downloading.value = false;
     downloadProgress.value = '';
   }
 }
 
-function download(filename) {
-  downloadFile(props.sessionId, filename);
+async function download(filename) {
+  error.value = '';
+  try {
+    const target = await pickSaveTarget(filename);
+    await downloadFile(props.sessionId, filename, target);
+  } catch (e) {
+    if (e?.name !== 'AbortError') error.value = 'Download fehlgeschlagen. Bitte erneut versuchen.';
+  }
 }
 
 async function remove(filename) {
@@ -252,6 +277,29 @@ tbody tr.selected {
   width: 1rem;
   height: 1rem;
   cursor: pointer;
+}
+
+.thumb-cell {
+  width: 48px;
+  padding-right: 0;
+}
+
+.thumb {
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #f3f4f6;
+}
+
+.thumb-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: #9ca3af;
 }
 
 .filename {

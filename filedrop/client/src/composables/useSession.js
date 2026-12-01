@@ -52,24 +52,53 @@ export function useSession() {
     });
   }
 
-  async function downloadFile(id, filename) {
-    const url = `${API_BASE}/sessions/${id}/files/${encodeURIComponent(filename)}`;
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('Download fehlgeschlagen');
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
-    } catch {
-      // Fallback to direct link
-      window.location.href = url;
+  function fileUrl(id, filename) {
+    return `${API_BASE}/sessions/${id}/files/${encodeURIComponent(filename)}`;
+  }
+
+  // Ask the user where to save. Returns a file handle, or null if unsupported.
+  // Throws AbortError if the user cancels the dialog.
+  async function pickSaveTarget(filename) {
+    if (!window.showSaveFilePicker) return null;
+    return window.showSaveFilePicker({ suggestedName: filename });
+  }
+
+  // Ask for a target folder (for multi-file downloads). null if unsupported.
+  async function pickSaveFolder() {
+    if (!window.showDirectoryPicker) return null;
+    return window.showDirectoryPicker({ mode: 'readwrite' });
+  }
+
+  // target: FileSystemFileHandle | FileSystemDirectoryHandle | null (= browser default download)
+  async function downloadFile(id, filename, target = null) {
+    const url = fileUrl(id, filename);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Download fehlgeschlagen');
+
+    if (target) {
+      const handle =
+        target.kind === 'directory'
+          ? await target.getFileHandle(filename, { create: true })
+          : target;
+      const writable = await handle.createWritable();
+      try {
+        await res.body.pipeTo(writable);
+      } catch (e) {
+        await writable.abort().catch(() => {});
+        throw e;
+      }
+      return;
     }
+
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(blobUrl);
   }
 
   async function downloadZip(id, filenames) {
@@ -115,5 +144,5 @@ export function useSession() {
     return res.json();
   }
 
-  return { createSession, getSession, uploadFiles, downloadFile, downloadZip, deleteFile, getQrCodeUrl, getChat, sendChat };
+  return { createSession, getSession, uploadFiles, fileUrl, pickSaveTarget, pickSaveFolder, downloadFile, downloadZip, deleteFile, getQrCodeUrl, getChat, sendChat };
 }
