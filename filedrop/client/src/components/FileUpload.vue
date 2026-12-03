@@ -49,6 +49,8 @@ async function upload(files) {
     emit('uploaded');
   } catch (err) {
     error.value = err.message || 'Upload fehlgeschlagen. Bitte erneut versuchen.';
+    // Files before the failing one may already be on the server
+    emit('uploaded');
   } finally {
     uploading.value = false;
     progress.value = 0;

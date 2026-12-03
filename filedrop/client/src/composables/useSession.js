@@ -15,41 +15,79 @@ export function useSession() {
     return res.json();
   }
 
-  async function uploadFiles(id, files, onProgress) {
+  // Read the file into memory before sending. On Windows, files that are open in
+  // another program (Word, Excel), OneDrive "online only" placeholders or files
+  // held by antivirus can't be read while streaming, and the browser then aborts
+  // the request with a bare network error. Reading first lets us name the file.
+  async function readFileForUpload(file) {
+    try {
+      const buffer = await file.arrayBuffer();
+      return new Blob([buffer], { type: file.type || 'application/octet-stream' });
+    } catch {
+      throw new Error(
+        `„${file.name}" konnte nicht gelesen werden. Ist die Datei in einem anderen Programm geöffnet oder nur in OneDrive (nicht lokal) gespeichert?`
+      );
+    }
+  }
+
+  function sendFile(id, blob, name, onProgress) {
     return new Promise((resolve, reject) => {
       const formData = new FormData();
-      for (const file of files) {
-        // 'files[]' so PHP receives all files, not just the last one
-        formData.append('files[]', file);
-      }
+      // 'files[]' so PHP receives an array
+      formData.append('files[]', blob, name);
 
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `${API_BASE}/sessions/${id}/files`);
 
-      if (onProgress) {
-        xhr.upload.addEventListener('progress', (e) => {
-          if (e.lengthComputable) {
-            onProgress(Math.round((e.loaded / e.total) * 100));
-          }
-        });
-      }
+      xhr.upload.addEventListener('progress', (e) => {
+        if (e.lengthComputable) onProgress(e.loaded / e.total);
+      });
 
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(JSON.parse(xhr.responseText));
         } else {
+          let msg = 'Upload fehlgeschlagen';
           try {
-            const err = JSON.parse(xhr.responseText);
-            reject(new Error(err.error || 'Upload fehlgeschlagen'));
+            msg = JSON.parse(xhr.responseText).error || msg;
           } catch {
-            reject(new Error('Upload fehlgeschlagen'));
+            if (xhr.status === 413) msg = 'Datei zu gross';
           }
+          const err = new Error(`${name}: ${msg}`);
+          err.fatal = true;
+          reject(err);
         }
       };
 
-      xhr.onerror = () => reject(new Error('Netzwerkfehler'));
+      xhr.onerror = () => reject(new Error(`${name}: Netzwerkfehler`));
       xhr.send(formData);
     });
+  }
+
+  // Upload files one per request: keeps each request small (stays below server
+  // body limits), and a failure names the file it belongs to.
+  async function uploadFiles(id, files, onProgress) {
+    const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+    let done = 0;
+    let result;
+
+    for (const file of files) {
+      const blob = await readFileForUpload(file);
+      const report = (fraction) => {
+        if (onProgress) onProgress(Math.round(((done + fraction * file.size) / total) * 100));
+      };
+
+      try {
+        result = await sendFile(id, blob, file.name, report);
+      } catch (err) {
+        if (err.fatal) throw err;
+        // One retry for transient network errors
+        await new Promise((r) => setTimeout(r, 1000));
+        result = await sendFile(id, blob, file.name, report);
+      }
+      done += file.size;
+    }
+    return result;
   }
 
   function fileUrl(id, filename) {

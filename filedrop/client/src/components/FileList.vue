@@ -303,7 +303,7 @@ tbody tr.selected {
 }
 
 .filename {
-  word-break: break-all;
+  overflow-wrap: anywhere;
   max-width: 200px;
 }
 
@@ -326,10 +326,16 @@ tbody tr.selected {
     display: none;
   }
 
+  /* Grid per row: name on line 1, size + date on line 2, buttons on line 3 */
   tbody tr {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem 1rem;
+    display: grid;
+    grid-template-columns: auto 44px auto 1fr;
+    grid-template-areas:
+      'check thumb name name'
+      'check thumb size date'
+      'actions actions actions actions';
+    column-gap: 0.75rem;
+    row-gap: 0.125rem;
     padding: 0.75rem 0;
     border-bottom: 1px solid #f3f4f6;
     align-items: center;
@@ -340,15 +346,41 @@ tbody tr.selected {
     padding: 0;
   }
 
-  .filename {
-    flex: 1;
+  .checkbox-cell {
+    grid-area: check;
     width: auto;
+  }
+
+  .thumb-cell {
+    grid-area: thumb;
+    width: auto;
+  }
+
+  .filename {
+    grid-area: name;
+    max-width: none;
+    min-width: 0;
     font-weight: 500;
+    align-self: end;
+  }
+
+  .size,
+  .date {
+    font-size: 0.8125rem;
+    align-self: start;
+  }
+
+  .size {
+    grid-area: size;
+  }
+
+  .date {
+    grid-area: date;
   }
 
   .actions {
-    width: 100%;
-    margin-top: 0.25rem;
+    grid-area: actions;
+    margin-top: 0.5rem;
   }
 }
 </style>
